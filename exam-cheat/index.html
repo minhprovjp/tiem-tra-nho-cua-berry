@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Exam Cheat Tool (iOS)</title>
+<style>
+body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:12px;background:#0f172a;color:#e2e8f0;font-size:14px}
+h1{font-size:18px;margin:0 0 12px}
+.card{background:#1e293b;border-radius:12px;padding:12px;margin:10px 0}
+input,button,select{font-size:14px;padding:8px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;width:100%;box-sizing:border-box;margin:4px 0}
+button{background:#2563eb;border:none;color:#fff;font-weight:600}
+button.secondary{background:#334155}
+.row{display:flex;gap:8px}
+.row>*{flex:1}
+.q{background:#0f172a;border-radius:8px;padding:10px;margin:8px 0}
+.q b{color:#60a5fa}
+.ans{color:#34d399;font-weight:600;margin-top:4px}
+.err{color:#f87171}
+pre{white-space:pre-wrap;word-break:break-word;background:#0f172a;padding:8px;border-radius:8px;font-size:12px}
+</style>
+</head>
+<body>
+<h1>Exam Cheat Tool (iOS)</h1>
+<div class="card">
+  <input id="sid" placeholder="Ma sinh vien" autocapitalize="off" autocorrect="off">
+  <input id="pass" type="password" placeholder="Mat khau">
+  <button id="loginBtn">Dang nhap</button>
+  <div id="loginStatus" class="err"></div>
+</div>
+<div class="card" id="examCard" style="display:none">
+  <select id="examSel"></select>
+  <button id="loadBtn">Tai de + dap an</button>
+  <div id="loadStatus" class="err"></div>
+</div>
+<div id="answers"></div>
+<div class="card">
+  <b>Bookmarklet (chay tren trang thi):</b>
+  <pre id="bm">javascript:(function(){window.__cheat=1;alert('cheat active');})();</pre>
+</div>
+<script>
+const cfg = { projectId: "kpdl-f2330", apiKey: "AIzaSyBRl4OyUVEVLXDIzUzP3l1nDPjs3ve-yCc" };
+const FS = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents`;
+const AU = "https://identitytoolkit.googleapis.com";
+const TK = "https://securetoken.googleapis.com";
+const DOMAIN = "sv.kpdl-f2330.firebaseapp.com";
+let ses = null;
+const enc = (v) => v===null?{nullValue:null}:typeof v==="string"?{stringValue:v}:typeof v==="boolean"?{booleanValue:v}:Number.isInteger(v)?{integerValue:String(v)}:typeof v==="number"?{doubleValue:v}:Array.isArray(v)?{arrayValue:{values:v.map(enc)}}:{mapValue:{fields:fields(v)}};
+const fields = (o)=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,enc(v)]));
+const dec = (v) => "stringValue" in v?v.stringValue:"integerValue" in v?+v.integerValue:"doubleValue" in v?v.doubleValue:"booleanValue" in v?v.booleanValue:"timestampValue" in v?new Date(v.timestampValue):"arrayValue" in v?(v.arrayValue.values||[]).map(dec):"mapValue" in v?plain(v.mapValue.fields||{}):null;
+const plain = (f)=>Object.fromEntries(Object.entries(f||{}).map(([k,v])=>[k,dec(v)]));
+const parse = (d)=>({id:d.name.split("/").pop(), raw:d.fields&&d.fields.at&&d.fields.at.timestampValue, ...plain(d.fields)});
+async function call(url,o){let r;try{r=await fetch(url,o);}catch(e){const x=new Error("net");x.net=true;throw x;}const j=await r.json().catch(()=>({}));if(r.ok)return j;const er=(Array.isArray(j)?j[0]&&j[0].error:j.error)||{},x=new Error(er.message||"err "+r.status);x.status=r.status;throw x;}
+async function token(){if(!ses)throw new Error("not logged in");if(ses.exp-Date.now()>120000)return ses.id;const r=await call(`${TK}/v1/token?key=${cfg.apiKey}`,{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:`grant_type=refresh_token&refresh_token=${encodeURIComponent(ses.refresh)}`});ses.id=r.id_token;ses.refresh=r.refresh_token;ses.exp=Date.now()+r.expires_in*1000;return ses.id;}
+async function auth(){return {authorization:"Bearer "+await token()};}
+async function get(path,open){try{return parse(await call(`${FS}/${path}${open?"?key="+cfg.apiKey:""}`,open?{}:{headers:await auth()}));}catch(e){if(e.status===404)return null;throw e;}}
+async function list(path){const p=path.split("/"),id=p.pop();const s={from:[{collectionId:id}]};const r=await call(`${FS}${p.length?"/"+p.join("/"):""}:runQuery`,{method:"POST",headers:{"content-type":"application/json",...(await auth())},body:JSON.stringify({structuredQuery:s})});return r.filter(x=>x.document).map(x=>parse(x.document));}
+async function signIn(email,pass,more){const r=await call(`${AU}/v1/accounts:signInWithPassword?key=${cfg.apiKey}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email,password:pass,returnSecureToken:true})});ses={id:r.idToken,refresh:r.refreshToken,exp:Date.now()+r.expiresIn*1000,email,...more};}
+function cleanSid(s){return s.normalize("NFC").replace(/[\s.\-]/g,"").toUpperCase();}
+function email(sid,n){return `${sid.toLowerCase()}${n?". "+n:""}@${DOMAIN}`.replace(". @",".");}
+// simpler: replicate exact email format
+function mkEmail(sid,n){return `${sid.toLowerCase()}${n?"."+n:""}@${DOMAIN}`;}
+
+let me=null, ex=null, paper=null, key=null;
+
+document.getElementById("loginBtn").onclick=async()=>{
+  const sid=cleanSid(document.getElementById("sid").value);
+  const pass=document.getElementById("pass").value;
+  const st=document.getElementById("loginStatus");
+  st.textContent="Dang nhap...";
+  try{
+    const l=await get("logins/"+sid,true);
+    const n=l?l.n:0;
+    await signIn(mkEmail(sid,n), pass||sid, {sid});
+    // fetch roster
+    me=await get("roster/"+sid);
+    if(!me) throw new Error("Khong co trong danh sach");
+    st.textContent="OK: "+me.name;
+    // list exams
+    const exams=await list("exams");
+    const sel=document.getElementById("examSel");
+    sel.innerHTML="";
+    exams.forEach(x=>{const o=document.createElement("option");o.value=x.id;o.textContent=x.title+" ("+x.status+")";sel.appendChild(o);});
+    document.getElementById("examCard").style.display="block";
+  }catch(e){st.textContent="Loi: "+(e.message||e);}
+};
+
+document.getElementById("loadBtn").onclick=async()=>{
+  const st=document.getElementById("loadStatus");
+  st.textContent="Dang tai...";
+  const id=document.getElementById("examSel").value;
+  try{
+    // try fetch paper & key
+    paper=await get(`exams/${id}/papers/${me.id?me.id:cleanSid(document.getElementById("sid").value)}`);
+    // need me.id
+    const sid=cleanSid(document.getElementById("sid").value);
+    paper=await get(`exams/${id}/papers/${sid}`);
+    key=null;
+    try{ key=await get(`exams/${id}/keys/${sid}`);}catch(e){ key=null; }
+    st.textContent = key?"Co dap an!":"Khong doc duoc dap an (bi khoa).";
+    renderAnswers();
+  }catch(e){st.textContent="Loi: "+(e.message||e);}
+};
+
+function renderAnswers(){
+  const box=document.getElementById("answers");
+  box.innerHTML="";
+  if(!paper){box.innerHTML="<div class='err'>Chua co de.</div>";return;}
+  const p=paper.json?JSON.parse(paper.json):paper;
+  const k=key&&key.json?JSON.parse(key.json):key;
+  (p.items||[]).forEach((it,i)=>{
+    const div=document.createElement("div");
+    div.className="q";
+    let ansText="N/A";
+    if(k&&k[it.id]){
+      const kk=k[it.id].k;
+      ansText = Array.isArray(kk)?kk.join(", "):String(kk);
+    }
+    div.innerHTML=`<b>Cau ${i+1}</b> (${it.type})<br>${it.d&&it.d.q?it.d.q:""}<div class="ans">Dap an: ${ansText}</div>`;
+    box.appendChild(div);
+  });
+}
+</script>
+</body>
+</html>
